@@ -23,8 +23,9 @@
 #
 # Every level's set is a LevelArt. Startup paints only the first; the
 # frame loop paints the rest in the background a slice at a time
-# (paint_some: terrain a few columns at a time, then one slot per step), so
-# they're usually ready before they're needed. One needed before it's
+# (paint_some: terrain a chunk at a time, then one slot per step, all in a
+# Fiber that the canvas yields mid-shape when the frame's slice is up -- see
+# PaintYield), so they're usually ready before they're needed. One needed before it's
 # done is finished at once behind a loading card (ensure_level). The mountain, arctic and Cascadia sets are
 # painted here; the others by their own files, lib/airlift/levels/*_art.rb,
 # which reopen Art with build_level_<key>(set) and
@@ -42,8 +43,9 @@ class LevelArt
                 # How far painting has got: the phase (0 start, 1 terrain, 2 the
                 # level's slots, 3 HUD, 4 logo), the terrain chunk being painted
                 # (its world x, next column or -1 for a new chunk, canvas, top and
-                # height), the slot step, and the time spent.
-                :phase, :tx0, :tcol, :tcanvas, :ttop, :th, :step, :paint_ms
+                # height), the slot step, and the time spent. The painting runs in
+                # its own Fiber (Art#paint_some), nil until it starts and once done.
+                :phase, :tx0, :tcol, :tcanvas, :ttop, :th, :step, :paint_ms, :fiber
 
   def initialize(blank)
     @built = false
@@ -97,7 +99,8 @@ class LevelArt
     @ttop = 0
     @th = 0
     @step = 0
-    @paint_ms = 0
+    @paint_ms = 0.0
+    @fiber = nil
   end
 end
 
@@ -274,29 +277,46 @@ BURST_W = 128
 
   # Finishes level lv's set now if it isn't done (a second or two at most).
   def ensure_level(lv)
-    paint_some(lv, 1000000)
+    paint_some(lv, PAINT_NO_LIMIT)
   end
 
   # Paints level lv's set for up to budget_ms, carrying on from wherever it
-  # got to; true once it's done.
+  # got to -- even from the middle of a shape -- and true once it's done.
+  # The painting runs in the set's own Fiber, which the canvas yields once
+  # the deadline passes (PaintYield); a budget of PAINT_NO_LIMIT (or 0)
+  # paints it to the end.
+  PAINT_NO_LIMIT = 1000000.0
+
   def paint_some(lv, budget_ms)
     s = @sets[lv]
     return true if s.built
-    t0 = SDL::Screen.ticks
-    t_end = t0 + budget_ms
+    t0 = clock_ms
     keep = LEVEL[0]
     set_level(lv)
-    while !s.built && SDL::Screen.ticks < t_end
-      paint_step(lv, s, t_end)
+    if s.fiber == nil
+      s.fiber = Fiber.new do
+        while !s.built
+          paint_step(lv, s)
+          PAINT_YIELD.check
+        end
+        true
+      end
     end
+    limited = budget_ms > 0.0 && budget_ms < PAINT_NO_LIMIT
+    PAINT_YIELD.deadline = limited ? t0 + budget_ms : 0.0
+    s.fiber.resume
+    PAINT_YIELD.deadline = 0.0
     set_level(keep)
-    s.paint_ms = s.paint_ms + (SDL::Screen.ticks - t0)
-    SDL::Log.write("art: #{LEVELS[lv].key} #{s.paint_ms} ms") if s.built
+    s.paint_ms = s.paint_ms + (clock_ms - t0)
+    if s.built
+      s.fiber = nil
+      SDL::Log.write("art: #{LEVELS[lv].key} #{s.paint_ms.round} ms")
+    end
     s.built
   end
 
-  # One slice of painting: a few terrain columns, or one slot.
-  def paint_step(lv, s, t_end)
+  # One step of painting: a terrain chunk, or one slot.
+  def paint_step(lv, s)
     if s.phase == 0
       s.sky_day = @sky_day
       s.sky_dusk = @sky_dusk
@@ -339,17 +359,11 @@ BURST_W = 128
         s.tcol = 0
       end
       c = s.tcanvas
-      # Columns until the slice's time is up (checked every few).
       x = s.tcol
       while x < CHUNK_W
-        n = 0
-        while n < 4 && x < CHUNK_W
-          wx = s.tx0 + x + 0.5
-          paint_column(c, x, wx, ground_y(wx), s.ttop, s.th)
-          x += 1
-          n += 1
-        end
-        break if SDL::Screen.ticks >= t_end
+        wx = s.tx0 + x + 0.5
+        paint_column(c, x, wx, ground_y(wx), s.ttop, s.th)
+        x += 1
       end
       s.tcol = x
       if x >= CHUNK_W
@@ -361,10 +375,7 @@ BURST_W = 128
         s.tcol = -1
       end
     elsif s.phase == 2
-      t = SDL::Screen.ticks
       if build_level_set(lv, s, s.step)
-        d = SDL::Screen.ticks - t
-        SDL::Log.write("art: #{LEVELS[lv].key} step #{s.step} took #{d} ms") if d > 60
         s.step = s.step + 1
       else
         s.phase = 3

@@ -92,7 +92,12 @@ class Game
     @advice = :none
     @autopilot = false
     @panel = true
+    @true_x = [0.0]
+    @true_x.pop
+    @true_y = [0.0]
+    @true_y.pop
     start_demo
+    remember_positions
   end
 
   # Test aid (test/sim.rb SEED=n): a different but repeatable run.
@@ -413,7 +418,106 @@ class Game
     @acc_ms += dt_ms
     while @acc_ms >= STEP_MS
       @acc_ms -= STEP_MS
+      remember_positions
       step
+    end
+  end
+
+  # ---- Render interpolation ----
+  #
+  # The sim steps every STEP_MS whatever the display does, so at any refresh
+  # rate but 62.5 Hz the frames would show each step for an uneven number of
+  # frames (at 165 Hz: two, three, two, three...) and everything would move
+  # in jerks. So every step first remembers where things were, and the view
+  # draws them between there and where they are now, by how far the clock
+  # has got into the next step: begin_render swaps those positions in just
+  # for the drawing, and end_render puts the true ones back exactly, so the
+  # simulation never sees them. A jump of more than SNAP_DIST in one step (a
+  # respawn, a new mission, a wrap) is drawn where it lands; anything born
+  # in the last step, where it is.
+  SNAP_DIST = 120.0
+
+  # How far into the next step the clock is, 0..1.
+  def render_alpha
+    a = @acc_ms / STEP_MS
+    a = 0.0 if a < 0.0
+    a = 1.0 if a > 1.0
+    a
+  end
+
+  def render_lists
+    [@goats, @drifts, @yetis, @eagles, @ravens, @bullets, @bombs, @snowballs,
+     @particles, @popups, @crates, @bears, @devils, @herds, @flares]
+  end
+
+  def remember_positions
+    @prev_chop_x = @chopper.x
+    @prev_chop_y = @chopper.y
+    @prev_cam_x = @cam_x
+    render_lists.each do |list|
+      i = 0
+      while i < list.length
+        e = list[i]
+        e[:px] = e[:x]
+        e[:py] = e[:y] if e[:y] != nil
+        i += 1
+      end
+    end
+  end
+
+  def between(prev, cur, a)
+    return cur if (cur - prev).abs > SNAP_DIST
+    prev + (cur - prev) * a
+  end
+
+  # Positions drawn this frame (call end_render once drawn).
+  def begin_render
+    a = render_alpha
+    c = @chopper
+    @true_chop_x = c.x
+    @true_chop_y = c.y
+    @true_cam_x = @cam_x
+    c.x = between(@prev_chop_x, c.x, a)
+    c.y = between(@prev_chop_y, c.y, a)
+    @cam_x = between(@prev_cam_x, @cam_x, a)
+    @true_x.clear
+    @true_y.clear
+    render_lists.each do |list|
+      i = 0
+      while i < list.length
+        e = list[i]
+        x = e[:x]
+        @true_x.push(x)
+        e[:x] = between(e[:px], x, a) if e[:px] != nil
+        y = e[:y]
+        if y != nil
+          @true_y.push(y)
+          e[:y] = between(e[:py], y, a) if e[:py] != nil
+        end
+        i += 1
+      end
+    end
+  end
+
+  # The true positions back, exactly as they were.
+  def end_render
+    @chopper.x = @true_chop_x
+    @chopper.y = @true_chop_y
+    @cam_x = @true_cam_x
+    k = 0
+    m = 0
+    render_lists.each do |list|
+      i = 0
+      while i < list.length
+        e = list[i]
+        e[:x] = @true_x[k]
+        k += 1
+        if e[:y] != nil
+          e[:y] = @true_y[m]
+          m += 1
+        end
+        i += 1
+      end
     end
   end
 

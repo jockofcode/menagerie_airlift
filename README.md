@@ -168,10 +168,17 @@ season you can still pick it on the drum (the note under the drum says when its 
 "yours just this once"), but missions skip it. `AIRLIFT_SEASON=1` treats them all as in season,
 `=0` none.
 
-Startup paints only the first level's art. The rest are painted in the background a few
-milliseconds a frame, starting with the levels next to the title screen's pick (or the next
-mission's level in a game), so the ones you're likely to need next are ready well before you get there. A level needed
-before it's done is finished at once behind a short "FLYING TO THE ..." card.
+Startup paints only the first level's art. The rest are painted in the background in half of
+each frame's spare time (the game times its first few frames to learn the display's refresh rate:
+8 ms a frame at 60 Hz, about 3 ms at 165 Hz), starting with the levels next to the title screen's
+pick (or the next mission's level in a game), so the ones you're likely to need next are ready
+well before you get there. The painting runs in a fiber that pauses mid-shape when its slice is
+up, so even the big mountain backdrops never stall a frame. A level needed before it's done is
+finished at once behind a short "FLYING TO THE ..." card.
+
+The simulation steps at a fixed 16 ms whatever the display does, and each frame draws everything
+between its last two steps by how far the clock has got into the next, so motion is smooth at
+any refresh rate (60, 120 or 165 Hz alike).
 
 Action shots of every level are in [`assets/screenshots/action/`](assets/screenshots/action).
 
@@ -228,6 +235,7 @@ to build laya's native code: answer `always`, or run `spin trust laya` first.
 | `lib/airlift/levels/*_art.rb`, `*_sound.rb` | The other levels' art sets and voices |
 | `lib/airlift/scripted_pilot.rb` | The default build's pilot: leaves every goal to the scripted AI |
 | `lib/airlift/laya_pilot.rb` | The Laya build's pilot: Laya's goal picks, on a background thread |
+| `lib/airlift/pacing.rb` | Frame pacing: the refresh-rate measurement, the paint budget, and the yield that lets background painting pause mid-shape |
 | `lib/airlift/view.rb` | Per-frame drawing, parallax, status panel with the radar profile, overlays |
 | `lib/airlift/sound.rb` | Synthesized sound effects (each level's animal and villain voices), rotor drone and chip tune |
 | `tools/make_icon.rb` | Paints `assets/icons` with the same rasterizer (run `tools/make_icon.sh`) |
@@ -253,6 +261,20 @@ stampedes, dust storms, fireworks, stuns):
 ```sh
 spinel test/sim.rb -o build/sim && ./build/sim
 ```
+
+Two more headless tests cover the frame pacing. `test/pacing_test.rb` checks the refresh-rate
+measurement and paint budget, and that a canvas painted in 1 ms fiber slices comes out exactly
+the same as one painted in one go. `test/interp_test.rb` checks that positions are drawn between
+the last two steps (and teleports where they land), and that a game drawn every frame plays out
+exactly like one never drawn:
+
+```sh
+spinel test/pacing_test.rb -o build/pacing_test && ./build/pacing_test
+spinel test/interp_test.rb -o build/interp_test && ./build/interp_test
+```
+
+After changing anything under `lib/`, build the Laya variant with `spin clean && spin build` in
+`with_laya/`: its `spin build` doesn't notice changes to the shared files and reports "up to date".
 
 Debug environment variables for the game binary:
 

@@ -1,3 +1,5 @@
+require_relative "pacing"
+
 # A CPU raster canvas: straight-alpha RGBA floats (0..1), anti-aliased
 # signed-distance shape fills, shaded "3D" primitives, value noise, and a
 # one-call upload into an SDL texture. All of the game's artwork is painted
@@ -54,6 +56,7 @@ class Canvas
 
   # Source-over composite of one pixel.
   def blend(i, r, g, b, a)
+    PAINT_YIELD.tick
     return if a <= 0.0005
     da = @a[i]
     if a >= 0.9995 || da <= 0.0005
@@ -74,6 +77,7 @@ class Canvas
 
   # Additive light: brightens without changing coverage much (used for glows).
   def add(i, r, g, b, a)
+    PAINT_YIELD.tick
     return if a <= 0.0005
     @r[i] = clampf(@r[i] + r * a, 0.0, 1.0)
     @g[i] = clampf(@g[i] + g * a, 0.0, 1.0)
@@ -84,6 +88,7 @@ class Canvas
 
   # Multiplies a pixel's color (used for shadows / ambient occlusion).
   def darken(i, k, a)
+    PAINT_YIELD.tick
     return if a <= 0.0005
     f = 1.0 - (1.0 - k) * a
     @r[i] = @r[i] * f
@@ -633,6 +638,7 @@ class Canvas
   end
 
   def value_noise(x, y, seed)
+    PAINT_YIELD.tick
     ix = x.floor
     iy = y.floor
     fx = x - ix
@@ -960,6 +966,7 @@ class Canvas
     n = @w * @h
     i = 0
     while i < n
+      PAINT_YIELD.tick
       off = i * 4
       buf.set_value(:U8, off,     (@r[i] * 255.0 + 0.5).to_i)
       buf.set_value(:U8, off + 1, (@g[i] * 255.0 + 0.5).to_i)

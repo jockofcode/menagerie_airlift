@@ -1,5 +1,6 @@
 require "sdl"
 require_relative "config"
+require_relative "pacing"
 require_relative "game"
 require_relative "canvas"
 require_relative "art"
@@ -43,12 +44,11 @@ def rumble_for(controls, s)
   end
 end
 
-# Background painting: up to BG_PAINT_MS a frame on the level art most
-# likely to be needed next -- the next mission's level during a game, then
-# the levels either side of the title screen's pick, nearest first.
-BG_PAINT_MS = 8
-
-def paint_ahead(art, game)
+# Background painting: a slice of each frame (budget_ms, from FramePacer:
+# half the display's refresh period) on the level art most likely to be
+# needed next -- the next mission's level during a game, then the levels
+# either side of the title screen's pick, nearest first.
+def paint_ahead(art, game, budget_ms)
   order = []
   order.push(level_for(game.mission + 1, game.start_level)) unless game.demo
   k = game.start_level
@@ -61,7 +61,7 @@ def paint_ahead(art, game)
   i = 0
   while i < order.length
     unless art.ready?(order[i])
-      art.paint_some(order[i], BG_PAINT_MS)
+      art.paint_some(order[i], budget_ms)
       return
     end
     i += 1
@@ -108,8 +108,12 @@ SDL::Screen.open("Menagerie Airlift", width: WINDOW_W, height: WINDOW_H, flags: 
     game.debug_screen(debug_screen)
   end
 
-  last_tick  = SDL::Screen.ticks
-  loop_start = last_tick
+  # Frame timing from the sub-millisecond clock: SDL's whole-millisecond
+  # ticks would make a 6 ms frame read as 6 or 7, and the sim step's
+  # interpolation jitter with it.
+  pacer = FramePacer.new
+  last_frame = clock_ms
+  loop_start = SDL::Screen.ticks
   running = true
   frames = 0
   shot_done = false
@@ -174,23 +178,30 @@ SDL::Screen.open("Menagerie Airlift", width: WINDOW_W, height: WINDOW_H, flags: 
     menu.labels[2] = game.panel ? "PANEL: ON" : "PANEL: OFF"
 
     now = SDL::Screen.ticks
-    dt  = (now - last_tick).to_f
-    dt  = FRAME_DT_MAX if dt > FRAME_DT_MAX
-    last_tick = now
+    frame_start = clock_ms
+    dt = frame_start - last_frame
+    last_frame = frame_start
+    pacer.observe(dt)
+    dt = FRAME_DT_MAX if dt > FRAME_DT_MAX
 
     pilot.update(game, now.to_f)
     game.update(dt) unless menu.open?
     # A level needed before its art is done is finished now, behind a
     # loading card; otherwise a slice of the next one likely to be needed.
     if art.ready?(LEVEL[0])
-      paint_ahead(art, game)
+      paint_ahead(art, game, pacer.paint_budget_ms) if pacer.ready?
     else
       view.draw_loading(LEVEL_NAMES[LEVEL[0]])
       art.ensure_level(LEVEL[0])
-      last_tick = SDL::Screen.ticks
+      last_frame = clock_ms
     end
     view.shot_path = shot_path if shot_path != nil && frames + 1 == shot_frame
+    # Drawn between the last two sim steps (Game#begin_render), so motion is
+    # smooth at any refresh rate; the true positions go back before anything
+    # else reads them.
+    game.begin_render
     view.draw(game, now.to_f, menu, pilot)
+    game.end_render
 
     game.sounds.each { |s| sfx.play(s, now.to_f) } unless muted
     game.sounds.each { |s| rumble_for(controls, s) }
